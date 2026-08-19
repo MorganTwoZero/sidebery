@@ -348,8 +348,8 @@ function getDstIndexInside(dstType: E.DropType, dst: T.DstPlaceInfo): number {
   ) {
     const parent = Tabs.byId[dst.parentId ?? D.NOID]
     if (parent) {
-      const branchLen = Tabs.getBranchLen(parent.id) ?? 0
-      return parent.index + branchLen + 1
+      // Insert at the start of the branch (right after the parent) instead of at the end
+      return parent.index + 1
     } else {
       // Use the setting to determine whether to drop at start or end
       return Settings.state.dndTabToPanelPos === 'start'

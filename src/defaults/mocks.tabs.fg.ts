@@ -30,8 +30,8 @@ export class MTab implements Tab {
   reopened?: boolean | undefined
   internal?: boolean | undefined
   isGroup: boolean = false
-  reopening?: { id: ID } | undefined
-  reopenInContainer?: string | undefined
+  reopening?: { newId: ID } | undefined
+  reopenOnFirstRequestInContainer?: string | undefined
   customTitle?: string | undefined
   customColor?: string | undefined
   moving?: boolean | undefined
@@ -74,6 +74,10 @@ export class MTab implements Tab {
   favImgEl?: HTMLImageElement | undefined
   favSvgUseEl?: SVGElement | undefined
   flashFxEl?: HTMLElement | undefined
+  stickyTitleEl?: HTMLElement
+  stickyFavImgEl?: HTMLImageElement
+  stickyFavSvgUseEl?: SVGElement
+  stickyFlashFxEl?: HTMLElement
   checkingSessionRestore?: Promise<boolean> | undefined
   resolveSessionRestoreDetection?: ((isSessionRestore: boolean) => void) | undefined
   active: boolean = false

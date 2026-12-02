@@ -18,6 +18,8 @@ import * as Selection from 'src/services/selection.fg'
 import * as Favicons from 'src/services/favicons.fg'
 import * as Links from 'src/services/links'
 import * as Preview from 'src/services/tabs.fg.preview'
+import * as Mouse from 'src/services/mouse.fg'
+import * as DnD from 'src/services/drag-and-drop.fg'
 
 import * as Tabs from 'src/services/tabs.fg'
 
@@ -67,7 +69,7 @@ export const setRecentlyRemoved = (r: T.RecentlyClosedTabInfo[]) => (recentlyRem
 export let removedTabs: T.RemovedTabInfo[] = []
 export const setRemovedTabs = (r: T.RemovedTabInfo[]) => (removedTabs = r)
 
-export let newTabsPosition: Record<number, T.NewTabPosition> = {}
+export const newTabPropsByIndex = new Map<number, T.NewTabPredefinedProps>()
 
 export let attachingTabs: T.Tab[] = []
 export const setAttachingTabs = (tabs: T.Tab[]) => (attachingTabs = tabs)
@@ -285,7 +287,7 @@ export function unload(): void {
 
   tabsReinitializing = false
   removedTabs = []
-  newTabsPosition = {}
+  newTabPropsByIndex.clear()
   Tabs.setMovingTabs([])
   attachingTabs = []
   detachingTabIds.clear()
@@ -737,7 +739,7 @@ export function cacheTabsData(delay = 300): void {
     for (const tab of Tabs.list) {
       const info: T.TabCache = { id: tab.id, url: tab.url }
       if (tab.pinned) info.pin = true
-      if (+tab.parentId > -1) info.parentId = tab.parentId
+      if ((tab.parentId as number) > -1) info.parentId = tab.parentId
       if (tab.panelId !== D.NOID) info.panelId = tab.panelId
       if (tab.folded) info.folded = tab.folded
       if (tab.cookieStoreId !== D.CONTAINER_ID) info.ctx = tab.cookieStoreId
@@ -815,14 +817,16 @@ function _saveTabData(tabId: ID, forced?: boolean): void {
       panelId: tab.panelId,
       parentId: tab.parentId,
       folded: tab.folded,
+      customTitle: undefined,
+      customColor: undefined,
     }
     tab.sessionData = data
   }
 
   if (tab.customTitle) data.customTitle = tab.customTitle
-  else delete data.customTitle
+  else data.customTitle = undefined
   if (tab.customColor) data.customColor = tab.customColor
-  else delete data.customColor
+  else data.customColor = undefined
 
   // Logs.info('Tabs.saveTabData: Saving...', tabId, { ...data })
   browser.sessions.setTabValue(tabId, 'data', data).catch(err => {
@@ -1308,7 +1312,10 @@ export async function duplicateTabs(tabIds: ID[], asChild?: boolean): Promise<vo
     }
 
     const oldNewIds: Record<ID, ID> = {}
-    Tabs.setNewTabPosition(index, asChild ? tab.id : tab.parentId, dstPanelId)
+    Tabs.newTabPropsByIndex.set(index, {
+      parentId: asChild ? tab.id : tab.parentId,
+      panelId: dstPanelId,
+    })
     if (active && tab.discarded) active = false
     const dupTab = await browser.tabs.duplicate(tabId, { active, index })
     oldNewIds[tabId] = dupTab.id
@@ -1316,7 +1323,7 @@ export async function duplicateTabs(tabIds: ID[], asChild?: boolean): Promise<vo
     for (const [descendantTabId, descendantParentId] of descendantsToDuplicate) {
       index++
       const dupDescendantParentId = oldNewIds[descendantParentId]
-      Tabs.setNewTabPosition(index, dupDescendantParentId, dstPanelId)
+      Tabs.newTabPropsByIndex.set(index, { parentId: dupDescendantParentId, panelId: dstPanelId })
       const dupOpts = { active: false, index }
       const dupDescendantTab = await browser.tabs.duplicate(descendantTabId, dupOpts)
       oldNewIds[descendantTabId] = dupDescendantTab.id
@@ -1679,7 +1686,6 @@ export function foldTabsBranch(rootTabId: ID): void {
   Sidebar.recalcVisibleTabs(rootTab.panelId)
 
   rootTab.reactive.branchLen = len
-  Tabs.incrementScrollRetainer(panel, len)
 
   if (Settings.state.discardFolded) {
     Tabs.autoDiscardFolded(rootTab)
@@ -1758,7 +1764,6 @@ export function expTabsBranch(rootTabId: ID, noRecursive?: boolean, noAutoFold?:
   }
 
   if (!rootTab.invisible) Sidebar.recalcVisibleTabs(rootTab.panelId)
-  if (!rootTab.invisible && count) Tabs.decrementScrollRetainer(panel, count)
 
   // Auto fold
   if (Settings.state.autoFoldTabs) {
@@ -2062,13 +2067,13 @@ export function queryTab(props: Partial<T.Tab>): T.Tab | null {
       ((p: keyof T.Tab) => t[p] === props[p]) as (p: string) => boolean
     )
   })
-  if (tab) return Utils.cloneObject(tab)
+  if (tab) return Utils.clone(tab)
   else return null
 }
 
 export function getTabs(tabIds?: ID[]): T.Tab[] | undefined {
   const tabs = tabIds ? Tabs.list.filter(t => tabIds.includes(t.id)) : Tabs.list
-  if (tabs.length) return Utils.cloneArray(tabs)
+  if (tabs.length) return Utils.clone(tabs)
 }
 
 export function getTabsTreeData(): T.TabsTreeData {
@@ -2746,7 +2751,7 @@ export async function paste(dst: T.DstPlaceInfo) {
         index: dst.index,
         windowId: Windows.id,
       }
-      Tabs.setNewTabPosition(dst.index, dst.parentId, dst.panelId)
+      Tabs.newTabPropsByIndex.set(dst.index, { parentId: dst.parentId, panelId: dst.panelId })
       const tabWithSearch = await browser.tabs.create(conf)
       browser.search.search({ query, tabId: tabWithSearch.id })
     }
@@ -2761,9 +2766,11 @@ export async function paste(dst: T.DstPlaceInfo) {
 export function triggerFlashAnimation(tab: T.Tab): void {
   if (tab.flashAnimationTimeout) return
   if (tab.flashFxEl) tab.flashFxEl.setAttribute('data-run', 'true')
+  if (tab.stickyFlashFxEl) tab.stickyFlashFxEl.setAttribute('data-run', 'true')
   tab.flashAnimationTimeout = setTimeout(() => {
     tab.flashAnimationTimeout = undefined
     if (tab.flashFxEl) tab.flashFxEl.setAttribute('data-run', 'false')
+    if (tab.stickyFlashFxEl) tab.stickyFlashFxEl.setAttribute('data-run', 'false')
   }, 1000)
 }
 
@@ -2917,41 +2924,98 @@ function updateSuccession(exclude?: readonly ID[]) {
   return firstSuccessor
 }
 
+export const tabsWithLockedHeight = new Set<T.Tab>()
+
 export function renderTitle(tab: T.Tab, forcedTitle?: string) {
   if (tab.isGroup && tab.title === D.GROUP_INITIAL_TITLE) {
     tab.title = Utils.getGroupName(tab.url) ?? tab.title
   }
   if (tab.titleEl) {
+    if (Settings.tabsMultiLineTitle) {
+      if (Mouse.mouseIn || DnD.isStarted) {
+        const height = `${tab.titleEl.offsetHeight}px`
+        tab.titleEl.style.maxHeight = height
+        tab.titleEl.style.minHeight = height
+        tabsWithLockedHeight.add(tab)
+      } else if (tabsWithLockedHeight.delete(tab)) {
+        tab.titleEl.style.maxHeight = ''
+        tab.titleEl.style.minHeight = ''
+      }
+    }
     tab.titleEl.innerText = forcedTitle ?? tab.customTitle ?? tab.title
+  }
+  if (tab.stickyTitleEl) {
+    tab.stickyTitleEl.innerText = forcedTitle ?? tab.customTitle ?? tab.title
   }
   if (Settings.state.forceUpdTooltip) {
     updateTooltip(tab.id)
   }
 }
 
-export function renderFavicon(tab: T.Tab) {
-  renderFaviconInto(tab, tab.favImgEl, tab.favSvgUseEl)
+export function unlockTabsHeight() {
+  for (const tab of tabsWithLockedHeight) {
+    if (!tab.titleEl) continue
+    tab.titleEl.style.maxHeight = ''
+    tab.titleEl.style.minHeight = ''
+  }
+  tabsWithLockedHeight.clear()
 }
 
-export function renderFaviconInto(
-  tab: T.Tab,
-  imgEl?: HTMLImageElement,
-  svgUseEl?: SVGElement
-): void {
-  if (tab.favIconUrl && imgEl) {
+export function renderFavicon(tab: T.Tab) {
+  const imgEl = tab.favImgEl
+  const svgUseEl = tab.favSvgUseEl
+  const stickyImgEl = tab.stickyFavImgEl
+  const stickySvgUseEl = tab.stickyFavSvgUseEl
+
+  if (tab.favIconUrl) {
+    if (imgEl) {
+      // Set img
+      imgEl.src = tab.favIconUrl
+      // Show img
+      if (imgEl.style) imgEl.style.display = 'block'
+      // Hide svg
+      if (svgUseEl?.parentElement) svgUseEl.parentElement.style.display = 'none'
+    }
+    if (stickyImgEl) {
+      stickyImgEl.src = tab.favIconUrl
+      if (stickyImgEl.style) stickyImgEl.style.display = 'block'
+      if (stickySvgUseEl?.parentElement) stickySvgUseEl.parentElement.style.display = 'none'
+    }
+  } else {
+    let icon
+    if (svgUseEl?.parentElement) {
+      // Set svg
+      icon = tab.warn ? '#icon_warn' : Favicons.getFavPlaceholder(tab.url)
+      svgUseEl.setAttribute('href', icon)
+      // Show svg
+      svgUseEl.parentElement.style.display = 'block'
+      // Hide img
+      if (imgEl?.style) imgEl.style.display = 'none'
+    }
+    if (stickySvgUseEl?.parentElement) {
+      if (!icon) icon = tab.warn ? '#icon_warn' : Favicons.getFavPlaceholder(tab.url)
+      stickySvgUseEl.setAttribute('href', icon)
+      stickySvgUseEl.parentElement.style.display = 'block'
+      if (stickyImgEl?.style) stickyImgEl.style.display = 'none'
+    }
+  }
+}
+
+export function renderStickyFavicon(tab: T.Tab, placeholder: boolean) {
+  const stickyImgEl = tab.stickyFavImgEl
+  const stickySvgUseEl = tab.stickyFavSvgUseEl
+
+  if (tab.favIconUrl && stickyImgEl && !placeholder) {
     // Set img
-    imgEl.src = tab.favIconUrl
+    stickyImgEl.src = tab.favIconUrl
     // Show img
-    if (imgEl.style) imgEl.style.display = 'block'
+    if (stickyImgEl.style) stickyImgEl.style.display = 'block'
     // Hide svg
-    if (svgUseEl?.parentElement) svgUseEl.parentElement.style.display = 'none'
-  } else if (svgUseEl?.parentElement) {
-    // Set svg
+    if (stickySvgUseEl?.parentElement) stickySvgUseEl.parentElement.style.display = 'none'
+  } else if (stickySvgUseEl?.parentElement) {
     const icon = tab.warn ? '#icon_warn' : Favicons.getFavPlaceholder(tab.url)
-    svgUseEl.setAttribute('href', icon)
-    // Show svg
-    svgUseEl.parentElement.style.display = 'block'
-    // Hide img
-    if (imgEl) imgEl.style.display = 'none'
+    stickySvgUseEl.setAttribute('href', icon)
+    stickySvgUseEl.parentElement.style.display = 'block'
+    if (stickyImgEl?.style) stickyImgEl.style.display = 'none'
   }
 }

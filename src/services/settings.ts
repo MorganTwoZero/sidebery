@@ -4,7 +4,7 @@ import * as Utils from 'src/utils'
 import * as Info from 'src/services/info'
 import * as Logs from 'src/services/logs'
 
-export let state = Utils.cloneObject(DEFAULT_SETTINGS)
+export let state = Utils.clone(DEFAULT_SETTINGS)
 
 export let updateWinPrefaceOnPanelSwitch = false
 export let initSaveNeeded = false
@@ -26,6 +26,9 @@ export let stickyTabs = false
 export let stickyAncestorTabsLimit = 16
 export let stickyAncestorTabsLayoutCol = false
 export let stickyAncestorTabsLayoutRow = false
+
+export let tabsMultiLineTitle = false
+export let tabsTitleLinesMax = 1
 
 export function reactivate(r: Reactivator<SettingsState>) {
   state = r(state)
@@ -82,8 +85,8 @@ export async function load(): Promise<void> {
         'minUrlAge:5000; urgent; pinned'
       )
     }
-    delete state.tabsUpdateMark
-    delete state.tabsUpdateMarkFirst
+    state.tabsUpdateMark = undefined
+    state.tabsUpdateMarkFirst = undefined
     initSaveNeeded = true
   }
 
@@ -121,7 +124,7 @@ export function updPrecalcSettings() {
   activateAfterClosingPrevAct = state.activateAfterClosing === 'prev_act'
 
   stickyTabs = state.stickyActiveTab || (state.tabsTree && state.stickyAncestorTabs)
-  if (state.tabsTree) {
+  if (state.tabsTree && state.stickyAncestorTabs) {
     stickyAncestorTabsLimit =
       typeof state.stickyAncestorTabsLimit === 'number' ? state.stickyAncestorTabsLimit : 16
   } else {
@@ -129,6 +132,10 @@ export function updPrecalcSettings() {
   }
   stickyAncestorTabsLayoutCol = state.stickyAncestorTabsLayout === 'col'
   stickyAncestorTabsLayoutRow = state.stickyAncestorTabsLayout === 'row'
+
+  tabsTitleLinesMax = state.tabsTitleLinesMax
+  if (tabsTitleLinesMax < 1) tabsTitleLinesMax = 1
+  tabsMultiLineTitle = tabsTitleLinesMax > 1
 }
 
 export function resetSettings(): void {

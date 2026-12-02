@@ -6,8 +6,6 @@ import * as Settings from 'src/services/settings'
 import * as Tabs from 'src/services/tabs.fg'
 import { NOID, PRE_SCROLL } from 'src/defaults'
 
-export let blockedScrollPosition = false
-
 const scrollConf: ScrollToOptions = { behavior: 'auto', top: 0 }
 export function scrollToTab(id: ID, smooth?: boolean): void {
   const panel = Sidebar.panelsById[Sidebar.activePanelId]
@@ -48,55 +46,6 @@ export function scrollToTab(id: ID, smooth?: boolean): void {
 }
 export const scrollToTabDebounced = Utils.debounce(scrollToTab)
 
-export function incrementScrollRetainer(panel: TabsPanel, count: number): void {
-  if (!panel.scrollEl) return
-
-  const scrollTop = panel.scrollEl.scrollTop
-  if (scrollTop === 0) return
-
-  const tabFullHeight = Sidebar.tabHeight + Sidebar.tabMargin
-
-  if (panel.scrollRetainer === 0) {
-    const scrollHeight = panel.scrollEl.offsetHeight
-    const scrollableHeight = panel.scrollEl.scrollHeight
-    const changedHeight = count * tabFullHeight
-
-    const dy = scrollableHeight - scrollHeight - scrollTop - changedHeight
-    if (dy >= 0) return
-
-    panel.scrollRetainer = count
-    panel.reactive.scrollRetainerHeight = Math.abs(dy)
-    blockedScrollPosition = true
-  } else {
-    panel.scrollRetainer += count
-    panel.reactive.scrollRetainerHeight += count * tabFullHeight
-    blockedScrollPosition = true
-  }
-}
-
-export function decrementScrollRetainer(panel: TabsPanel, count = 1): void {
-  if (panel.scrollRetainer <= 0) {
-    blockedScrollPosition = false
-    return
-  }
-
-  const scrollRetainerHeight = panel.reactive.scrollRetainerHeight
-  const tabFullHeight = Sidebar.tabHeight + Sidebar.tabMargin
-  let decrHeight = count * tabFullHeight
-  if (decrHeight > scrollRetainerHeight) decrHeight = scrollRetainerHeight
-
-  panel.scrollRetainer -= count
-  if (panel.scrollRetainer < 0) panel.scrollRetainer = 0
-  panel.reactive.scrollRetainerHeight -= decrHeight
-  blockedScrollPosition = true
-}
-
-export function resetScrollRetainer(panel: TabsPanel) {
-  panel.scrollRetainer = 0
-  panel.reactive.scrollRetainerHeight = 0
-  blockedScrollPosition = false
-}
-
 const stickyBranch: Tab[] = []
 const stickyTopOffsets: (number | undefined)[] = []
 let prevStickyTabsTopLen = 0
@@ -117,6 +66,7 @@ export function calcStickyTabs(panel: TabsPanel): void {
   const reactive = panel.reactive
   const scrollTop = panel.scrollEl.scrollTop
   const scrollBottom = panel.scrollEl.offsetHeight + scrollTop
+  if (scrollBottom === scrollTop) return
   const ntbbHeight = Settings.newTabBarPositionAfterTabs ? (panel.ntbbEl?.offsetHeight ?? 0) : 0
   const stack = Settings.stickyAncestorTabsLayoutCol
   const limit = Settings.stickyAncestorTabsLimit + (Settings.state.stickyActiveTab ? 1 : 0)
@@ -132,9 +82,12 @@ export function calcStickyTabs(panel: TabsPanel): void {
     if (
       tab.el &&
       !tab.removing &&
+      !tab.invisible &&
       scrollBottom <
         tab.el.offsetTop +
-          (stack ? (bottomOffset += tab.el.offsetHeight) : tab.el.offsetHeight) +
+          (stack
+            ? (bottomOffset += Sidebar.tabMinHeight + Sidebar.tabMargin)
+            : Sidebar.tabMinHeight + Sidebar.tabMargin) +
           ntbbHeight
     ) {
       bottomLen++
@@ -149,11 +102,11 @@ export function calcStickyTabs(panel: TabsPanel): void {
   const topLimit = limit >= bottomLen ? limit - bottomLen : 0
   for (let i = stickyBranch.length; i-- > 0;) {
     tab = stickyBranch[i]
-    if (!tab.el || tab.removing) continue
+    if (!tab.el || tab.removing || tab.invisible) continue
     if (scrollTop > tab.el.offsetTop - topOffset) {
       topLen++
       if (stack) {
-        const h = tab.el.offsetHeight
+        const h = Sidebar.tabMinHeight + Sidebar.tabMargin
         topOffset += h
         stickyTopOffsets[i] = h
         if (topLen >= topLimit) topOffset -= stickyTopOffsets.pop() ?? 0

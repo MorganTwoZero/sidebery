@@ -273,8 +273,8 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
     checkIfSessionIsRestoring(tab)
     if (tab.checkingSessionRestore) {
       const sessionRestoreIsDetected = await tab.checkingSessionRestore
-      delete tab.checkingSessionRestore
-      delete tab.resolveSessionRestoreDetection
+      tab.checkingSessionRestore = undefined
+      tab.resolveSessionRestoreDetection = undefined
       if (sessionRestoreIsDetected) return
       notSessionRestore = true
     }
@@ -307,10 +307,12 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
     }
   }
 
-  // Predefined position
-  if (Tabs.newTabsPosition[tab.index]) {
-    const position = Tabs.newTabsPosition[tab.index]
-    panel = Sidebar.panelsById[position.panel]
+  // Predefined props
+  const props = Tabs.newTabPropsByIndex.get(tab.index)
+  if (props) {
+    Tabs.newTabPropsByIndex.delete(tab.index)
+
+    panel = Sidebar.panelsById[props.panelId]
     if (!Utils.isTabsPanel(panel)) {
       const prevTab = Tabs.list[tab.index - 1]
       if (prevTab && !prevTab.pinned && prevTab.panelId !== D.NOID) {
@@ -320,20 +322,23 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
       }
     }
     index = tab.index
-    tab.openerTabId = position.parent
-    if (position.unread !== undefined) tab.unread = position.unread
-    delete Tabs.newTabsPosition[tab.index]
+    if (panel) {
+      if (index > panel.nextTabIndex) index = panel.nextTabIndex
+      else if (index < panel.startTabIndex) index = panel.startTabIndex
+    }
+    tab.openerTabId = props.parentId
+
+    if (props.unread !== undefined) tab.unread = props.unread
+    if (props.customColor) tab.reactive.customColor = tab.customColor = props.customColor
+    if (props.customTitle) {
+      tab.customTitle = props.customTitle
+      Tabs.renderTitle(tab)
+    }
 
     // Handle tab reopening
-    const oldTab = Tabs.list[tab.index]
-    if (oldTab?.reopening) {
-      oldTab.reopening.id = tab.id
-
-      // Restore some props
-      tab.customColor = oldTab.customColor
-      tab.reactive.customColor = oldTab.customColor ?? null
-      tab.customTitle = oldTab.customTitle
-      Tabs.renderTitle(tab)
+    if (props.reopenedTab) {
+      if (props.reopenedTab.reopening) props.reopenedTab.reopening.newId = tab.id
+      else props.reopenedTab.reopening = { newId: tab.id }
     }
   }
 
@@ -435,8 +440,8 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
       checkIfSessionIsRestoring(tab)
       if (maybeRestoredTabsDataQuerying && tab.checkingSessionRestore) {
         const sessionRestoreIsDetected = await tab.checkingSessionRestore
-        delete tab.checkingSessionRestore
-        delete tab.resolveSessionRestoreDetection
+        tab.checkingSessionRestore = undefined
+        tab.resolveSessionRestoreDetection = undefined
         if (sessionRestoreIsDetected) return
       }
     }
@@ -464,9 +469,9 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
   if (panel && tab.index !== index) {
     handleNewTabMove(tab)
   }
-  // If the prev newtab move already scheduled defer it to be sure that
+  // If the prev newtab move already scheduled, defer it to be sure that
   // sidebery consumed all batched newtab events.
-  else if (handleNewTabMoveTimeout !== undefined) {
+  else if (newTabMoveInProgress) {
     handleNewTabMove()
   }
 
@@ -508,7 +513,7 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
     panel.newTabCtx !== 'none'
   ) {
     const container = Containers.reactive.byId[panel.newTabCtx]
-    if (container) tab.reopenInContainer = container.id
+    if (container) tab.reopenOnFirstRequestInContainer = container.id
   }
 
   // Put new tab in state
@@ -659,8 +664,6 @@ async function onTabCreated(nativeTab: NativeTab, attached?: boolean) {
     deferredActivationHandling.cb = null
   }
 
-  if (panel) Tabs.decrementScrollRetainer(panel)
-
   if (attached && (tab.audible || tab.mediaPaused || tab.mutedInfo?.muted)) {
     Sidebar.updateMediaStateOfPanelDebounced(100, tab.panelId, tab)
   }
@@ -679,6 +682,7 @@ const NEW_TAB_MOVE_DELAY = 200
 let handleNewTabMoveTimeout: number | undefined
 let newTabToMove: Tab | undefined
 let waitingNewTabMove: (() => void)[] = []
+let newTabMoveInProgress = false
 
 function handleNewTabMove(newTab?: Tab) {
   // Change the target tab only if the newTab is set.
@@ -689,12 +693,14 @@ function handleNewTabMove(newTab?: Tab) {
       // Reset the previous new tab to sort all tabs
       newTabToMove = undefined
     }
-    // There is no new tab and timeout is not started
-    else if (handleNewTabMoveTimeout === undefined) {
+    // There is no new tab and no movement is in progress
+    else if (!newTabMoveInProgress) {
       // Set tab to move as this is the first new tab in a while (NEW_TAB_MOVE_DELAY)
       newTabToMove = newTab
     }
   }
+
+  newTabMoveInProgress = true
 
   clearTimeout(handleNewTabMoveTimeout)
   handleNewTabMoveTimeout = setTimeout(() => {
@@ -710,10 +716,8 @@ function handleNewTabMove(newTab?: Tab) {
     }
 
     const tab = newTabToMove
-    newTabToMove = undefined
-
     if (!tab) {
-      Tabs.sortNativeTabs()
+      Tabs.sortNativeTabs().finally(() => (newTabMoveInProgress = false))
     } else {
       tab.moving = true
       Utils.GLOBAL_QUEUE.add(browser.tabs.move, tab.id, { index: tab.index })
@@ -721,6 +725,8 @@ function handleNewTabMove(newTab?: Tab) {
           Logs.err('Tabs.handleNewTabMove: Cannot move the tab to the correct position:', err)
         })
         .finally(() => {
+          newTabMoveInProgress = false
+          newTabToMove = undefined
           tab.moving = undefined
 
           if (waitingNewTabMove.length) {
@@ -922,13 +928,18 @@ function onTabUpdated(tabId: ID, change: browser.tabs.ChangeInfo, nativeTab: Nat
     }
   }
 
-  // Handle Firefox internal favicon
-  if (change.favIconUrl?.startsWith('chrome:')) {
-    if (change.favIconUrl === 'chrome://global/skin/icons/warning.svg') {
-      tab.warn = true
-      tab.reactive.warn = true
+  // Handle favicon
+  if (change.favIconUrl !== undefined) {
+    // Ignore `null` favicon
+    if (change.favIconUrl === null) change.favIconUrl = undefined
+    // Handle Firefox internal favicon
+    else if (change.favIconUrl.startsWith('chrome:')) {
+      if (change.favIconUrl === 'chrome://global/skin/icons/warning.svg') {
+        tab.warn = true
+        tab.reactive.warn = true
+      }
+      change.favIconUrl = ''
     }
-    change.favIconUrl = ''
   }
 
   // Handle title change
@@ -1053,7 +1064,7 @@ function onTabUpdated(tabId: ID, change: browser.tabs.ChangeInfo, nativeTab: Nat
     const actualPanel = Sidebar.panelsById[tab.panelId]
 
     if (Utils.isTabsPanel(actualPanel) && !actualPanel.reactive.len) {
-      if (actualPanel.noEmpty) {
+      if (actualPanel.noEmpty && !Sidebar.convertingPanelLock) {
         Tabs.createTabInPanel(actualPanel)
       }
     }
@@ -1225,8 +1236,8 @@ function onTabRemoved(tabId: ID, info: browser.tabs.RemoveInfo, detached?: boole
     const rmAllChildTabs = Settings.rmChildTabsAll && !Search.active
 
     // Handle reopening tab in different container
-    if (tab.reopening && tab.reopening.id !== D.NOID) {
-      const newTab = Tabs.byId[tab.reopening.id]
+    if (tab.reopening && tab.reopening.newId !== D.NOID) {
+      const newTab = Tabs.byId[tab.reopening.newId]
       // New tab is already created
       if (newTab) {
         newTab.folded = tab.folded
@@ -1234,7 +1245,7 @@ function onTabRemoved(tabId: ID, info: browser.tabs.RemoveInfo, detached?: boole
         newTab.isParent = tab.isParent
         newTab.reactive.isParent = tab.isParent
         Tabs.forEachDescendant(tab, t => {
-          if (t.parentId === tab.id) {
+          if (!t.reopening && t.parentId === tab.id) {
             t.parentId = newTab.id
             Tabs.saveTabData(t.id)
           }
@@ -1341,6 +1352,11 @@ function onTabRemoved(tabId: ID, info: browser.tabs.RemoveInfo, detached?: boole
   // Update url counter
   Links.rmTab(tab)
 
+  // Remove tab from locked height map
+  if (Tabs.tabsWithLockedHeight.size) {
+    Tabs.tabsWithLockedHeight.delete(tab)
+  }
+
   // Get panel of removed tab
   const panel = Sidebar.panelsById[tab.panelId]
   if (!Utils.isTabsPanel(panel)) {
@@ -1352,7 +1368,7 @@ function onTabRemoved(tabId: ID, info: browser.tabs.RemoveInfo, detached?: boole
   else Sidebar.removeFromVisibleTabs(panel.id, tabId)
 
   // No-empty
-  if (!tab.pinned && panel.noEmpty && !panel.reactive.len) {
+  if (!tab.pinned && panel.noEmpty && !panel.reactive.len && !Sidebar.convertingPanelLock) {
     Tabs.createTabInPanel(panel, { active: false })
   }
 
@@ -1685,7 +1701,7 @@ function onTabActivated(info: browser.tabs.ActiveInfo): void {
   // Logs.info('Tabs.onTabActivated', info.tabId)
 
   // Reset selection
-  if (!DnD.reactive.isStarted) Selection.resetSelection()
+  if (!DnD.isStarted) Selection.resetSelection()
 
   // Get new active tab
   const tab = Tabs.byId[info.tabId]
@@ -1786,7 +1802,7 @@ function onTabActivated(info: browser.tabs.ActiveInfo): void {
   }
 
   // Auto expand tabs group
-  if (Settings.state.autoExpandTabs && tab.isParent && tab.folded && !DnD.reactive.isStarted) {
+  if (Settings.state.autoExpandTabs && tab.isParent && tab.folded && !DnD.isStarted) {
     let prevActiveChild
     for (let i = tab.index + 1; i < Tabs.list.length; i++) {
       if (Tabs.list[i].lvl <= tab.lvl) break
